@@ -1,0 +1,140 @@
+<!doctype html>
+<html lang="pt">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Finanças Pessoais</title>
+<style>
+  :root { --bg:#f6f7f9; --card:#fff; --text:#1c2230; --muted:#6b7385; --line:#e3e6ec; --accent:#2563eb; --pos:#15803d; --neg:#b91c1c; --warn:#b45309; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#12151c; --card:#1b202b; --text:#e6e9f0; --muted:#98a1b3; --line:#2a3140; --accent:#6ea0ff; --pos:#4ade80; --neg:#f87171; --warn:#fbbf24; }
+  }
+  * { box-sizing:border-box; }
+  body { margin:0; font:14px/1.45 system-ui,"Segoe UI",sans-serif; background:var(--bg); color:var(--text); }
+  header { display:flex; align-items:center; gap:12px; padding:12px 20px; background:var(--card); border-bottom:1px solid var(--line); flex-wrap:wrap; }
+  h1 { font-size:17px; margin:0 12px 0 0; }
+  main { padding:16px 20px; max-width:1200px; margin:0 auto; }
+  .tabs { display:flex; gap:4px; margin-bottom:14px; }
+  .tabs button { background:none; border:0; padding:8px 14px; border-radius:8px; color:var(--muted); cursor:pointer; font:inherit; }
+  .tabs button.on { background:var(--card); color:var(--text); box-shadow:0 0 0 1px var(--line); font-weight:600; }
+  .cards { display:grid; grid-template-columns:repeat(auto-fit,minmax(190px,1fr)); gap:12px; margin-bottom:16px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:14px; }
+  .card .k { color:var(--muted); font-size:12px; } .card .v { font-size:22px; font-weight:650; margin-top:2px; }
+  table { width:100%; border-collapse:collapse; background:var(--card); border:1px solid var(--line); border-radius:10px; overflow:hidden; }
+  th, td { padding:8px 10px; text-align:left; border-bottom:1px solid var(--line); }
+  th { color:var(--muted); font-weight:600; font-size:12px; } td.n, th.n { text-align:right; font-variant-numeric:tabular-nums; }
+  .pos { color:var(--pos); } .neg { color:var(--neg); }
+  .tag { font-size:11px; padding:2px 7px; border-radius:99px; border:1px solid var(--line); color:var(--muted); }
+  .tag.ok { color:var(--pos); border-color:var(--pos); } .tag.pend { color:var(--warn); border-color:var(--warn); }
+  button.btn, select, input { font:inherit; padding:7px 11px; border-radius:8px; border:1px solid var(--line); background:var(--card); color:var(--text); }
+  button.btn { cursor:pointer; } button.primary { background:var(--accent); color:#fff; border-color:var(--accent); }
+  .row { display:flex; gap:8px; flex-wrap:wrap; align-items:center; margin-bottom:12px; }
+  #msg { margin-left:auto; color:var(--muted); }
+  .empty { color:var(--muted); padding:30px; text-align:center; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Finanças Pessoais</h1>
+  <select id="acc"></select>
+  <button class="btn" id="newAcc">+ Conta</button>
+  <button class="btn primary" id="imp">Importar extrato</button>
+  <input type="file" id="file" accept=".csv,.ofx,.qfx,.txt,.pdf" hidden>
+  <button class="btn" id="rec">Reconciliar</button>
+  <span id="msg"></span>
+</header>
+<main>
+  <div class="tabs" id="tabs">
+    <button data-t="mov" class="on">Movimentos</button>
+    <button data-t="unm">Por reconciliar</button>
+    <button data-t="led">Lançamentos</button>
+    <button data-t="cat">Categorias</button>
+  </div>
+  <div class="cards" id="cards"></div>
+  <div id="view"></div>
+</main>
+<script>
+const $ = s => document.querySelector(s);
+const eur = c => (c/100).toLocaleString('pt-PT', {style:'currency', currency:'EUR'});
+const esc = s => String(s ?? '').replace(/[&<>"]/g, ch => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[ch]));
+let tab = 'mov';
+
+async function api(path, opts) {
+  const r = await fetch('/api' + path, opts);
+  const body = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(body.detail || 'Erro ' + r.status);
+  return body;
+}
+const post = (p, data) => api(p, {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(data ?? {})});
+const say = t => { $('#msg').textContent = t; };
+const accId = () => $('#acc').value;
+const q = () => accId() ? '?account_id=' + accId() : '';
+
+async function loadAccounts(keep) {
+  const accs = await api('/accounts');
+  $('#acc').innerHTML = '<option value="">Todas as contas</option>' + accs.map(a => `<option value="${a.id}">${esc(a.name)}</option>`).join('');
+  if (keep) $('#acc').value = keep;
+}
+
+async function render() {
+  const s = await api('/summary' + q());
+  $('#cards').innerHTML = `
+    <div class="card"><div class="k">Saldo (movimentos importados)</div><div class="v ${s.balance_cents<0?'neg':''}">${eur(s.balance_cents)}</div></div>
+    <div class="card"><div class="k">Movimentos bancários</div><div class="v">${s.bank_total}</div></div>
+    <div class="card"><div class="k">Bancários por reconciliar</div><div class="v">${s.bank_unmatched}</div></div>
+    <div class="card"><div class="k">Lançamentos por reconciliar</div><div class="v">${s.ledger_unmatched}</div></div>`;
+  const v = $('#view');
+  if (tab === 'cat') {
+    v.innerHTML = `<div class="row"><input id="rp" placeholder="Texto na descrição (ex.: continente)"><input id="rc" placeholder="Categoria (ex.: Supermercado)"><button class="btn primary" id="ra">Adicionar regra</button></div>` +
+      (s.by_category.length ? `<table><tr><th>Categoria</th><th class="n">Total</th></tr>${s.by_category.map(c => `<tr><td>${esc(c.category)}</td><td class="n ${c.total_cents<0?'neg':'pos'}">${eur(c.total_cents)}</td></tr>`).join('')}</table>` : '<div class="empty">Sem dados.</div>');
+    $('#ra').onclick = async () => {
+      if (!$('#rp').value.trim() || !$('#rc').value.trim()) return say('Preencha texto e categoria.');
+      try { const r = await post('/rules', {pattern:$('#rp').value.trim(), category:$('#rc').value.trim()}); say(r.categorized + ' movimentos categorizados.'); render(); } catch (e) { say(e.message); }
+    };
+    return;
+  }
+  const params = new URLSearchParams();
+  if (accId()) params.set('account_id', accId());
+  if (tab === 'unm') params.set('unmatched', 'true');
+  if (tab === 'led') params.set('kind', 'ledger');
+  const txs = await api('/transactions?' + params);
+  if (tab === 'led') {
+    v.innerHTML = `<div class="row"><input type="date" id="ld"><input id="lm" placeholder="Valor (ex.: -45,90)" size="12"><input id="lx" placeholder="Descrição" size="28"><button class="btn primary" id="la">Adicionar lançamento</button></div>`;
+  } else v.innerHTML = '';
+  v.innerHTML += txs.length ? `<table><tr><th>Data</th><th>Conta</th><th>Descrição</th><th>Categoria</th><th>Tipo</th><th class="n">Valor</th><th>Estado</th></tr>` +
+    txs.map(t => `<tr><td>${t.date}</td><td>${esc(t.account)}</td><td>${esc(t.description)}</td><td>${esc(t.category || '')}</td><td>${t.kind==='bank'?'Banco':'Lançamento'}</td>
+      <td class="n ${t.amount_cents<0?'neg':'pos'}">${eur(t.amount_cents)}</td>
+      <td>${t.match_id ? `<span class="tag ok">reconciliado</span> <a href="#" data-un="${t.id}">desfazer</a>` : '<span class="tag pend">pendente</span>'}</td></tr>`).join('') + '</table>'
+    : '<div class="empty">Sem movimentos. Crie uma conta e importe um extrato (CSV ou OFX).</div>';
+  v.querySelectorAll('[data-un]').forEach(a => a.onclick = async e => { e.preventDefault(); await post(`/transactions/${a.dataset.un}/unmatch`); render(); });
+  const la = $('#la');
+  if (la) la.onclick = async () => {
+    if (!accId()) return say('Escolha uma conta.');
+    const m = $('#lm').value.replace(/\s/g, '').replace(/\./g, '').replace(',', '.');
+    if (!$('#ld').value || isNaN(parseFloat(m)) || !$('#lx').value.trim()) return say('Data, valor e descrição são obrigatórios.');
+    try { const r = await post('/ledger', {account_id:+accId(), date:$('#ld').value, amount_cents:Math.round(parseFloat(m)*100), description:$('#lx').value.trim()}); say(r.matched ? 'Reconciliado automaticamente.' : 'Lançamento adicionado.'); render(); } catch (e) { say(e.message); }
+  };
+}
+
+$('#tabs').onclick = e => { const b = e.target.closest('button'); if (!b) return; tab = b.dataset.t; document.querySelectorAll('#tabs button').forEach(x => x.classList.toggle('on', x === b)); render(); };
+$('#acc').onchange = render;
+$('#newAcc').onclick = async () => {
+  const name = prompt('Nome da conta (ex.: BEST à ordem)'); if (!name || !name.trim()) return;
+  try { const r = await post('/accounts', {name}); await loadAccounts(r.id); render(); } catch (e) { say(e.message); }
+};
+$('#imp').onclick = () => accId() ? $('#file').click() : say('Escolha primeiro uma conta.');
+$('#file').onchange = async () => {
+  const f = $('#file').files[0]; if (!f) return;
+  const fd = new FormData(); fd.append('file', f);
+  try {
+    const r = await api(`/accounts/${accId()}/import`, {method:'POST', body:fd});
+    say(`${r.inserted} novos, ${r.duplicates} já existentes, ${r.matched} reconciliados.`);
+  } catch (e) { say(e.message); }
+  $('#file').value = ''; render();
+};
+$('#rec').onclick = async () => { const r = await post('/reconcile' + q()); say(r.matched + ' novos pares.'); render(); };
+
+loadAccounts().then(render);
+</script>
+</body>
+</html>
